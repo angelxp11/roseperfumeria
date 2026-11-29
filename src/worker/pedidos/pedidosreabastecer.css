@@ -532,8 +532,27 @@
 .prc-order-entry ul li{
   display:flex;
   align-items:center;
+  flex-wrap:wrap;
+  gap:8px;
   min-height:24px; /* ajustable si necesitas más espacio */
   padding-top: 10px;
+}
+
+.prc-arrived-quantity{
+  display:inline-flex;
+  align-items:center;
+  gap:6px;
+  margin-left:8px;
+  color:var(--color-text);
+}
+
+.prc-arrived-quantity input{
+  width:88px;
+  padding:7px 8px;
+  border:1px solid var(--color-border);
+  border-radius:7px;
+  background:rgba(255,255,255,.07);
+  color:var(--color-text);
 }
 
 .prc-order-entry.received{
@@ -630,6 +649,61 @@
   margin-top:12px;
 }
 
+.prc-order-count{
+  margin:10px 0 12px;
+  color:var(--color-text);
+  font-size:15px;
+  font-weight:600;
+}
+
+.prc-pending-details-modal{
+  max-width:760px;
+  width:min(760px, calc(100% - 24px));
+}
+
+.prc-modal-order-date{
+  margin:-4px 0 12px;
+  color:var(--color-text-soft);
+}
+
+.prc-select-all-arrivals{
+  display:flex;
+  align-items:center;
+  gap:8px;
+  margin-bottom:10px;
+  font-weight:600;
+}
+
+.prc-pending-details-list{
+  max-height:52vh;
+  overflow-y:auto;
+  border-top:1px solid var(--color-border);
+}
+
+.prc-pending-detail-row{
+  display:grid;
+  grid-template-columns:auto minmax(0, 1fr) auto;
+  align-items:center;
+  gap:10px;
+  padding:12px 0;
+  border-bottom:1px solid var(--color-border);
+}
+
+.prc-pending-detail-info{
+  display:flex;
+  min-width:0;
+  flex-direction:column;
+  gap:3px;
+}
+
+.prc-pending-detail-info small{
+  color:var(--color-text-soft);
+}
+
+.prc-pending-modal-actions{
+  justify-content:space-between;
+}
+
 /* ===============================
    RESPONSIVE
 ================================ */
@@ -652,6 +726,13 @@
 
   .prc-product-search{
     width:100%;
+  }
+
+  .prc-pedidos-controls > .prc-btn{
+    box-sizing:border-box;
+    width:100%;
+    justify-content:center;
+    margin-left:0;
   }
 
   .prc-mode-buttons {
@@ -683,6 +764,19 @@
 
   .prc-qty-input{
     width:50px;
+  }
+
+  .prc-pending-detail-row{
+    grid-template-columns:auto minmax(0, 1fr);
+  }
+
+  .prc-pending-detail-row .prc-arrived-quantity{
+    grid-column:1 / -1;
+    margin-left:28px;
+  }
+
+  .prc-pending-modal-actions{
+    flex-wrap:wrap;
   }
 
 }

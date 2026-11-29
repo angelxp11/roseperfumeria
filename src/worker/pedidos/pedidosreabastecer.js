@@ -2,7 +2,7 @@ import { useState, useEffect } from 'react';
 import { collection, getDocs, setDoc, doc, serverTimestamp, getDoc, deleteDoc, writeBatch } from 'firebase/firestore';
 import { db } from '../../server/firebase';
 import { toast } from 'react-toastify';
-import { FaPlus, FaTrash } from 'react-icons/fa';
+import { FaPlus, FaTrash, FaClipboard } from 'react-icons/fa';
 // import jsPDF using default export; restart dev server after installing
 import jsPDF from 'jspdf';
 import './pedidosreabastecer.css';
@@ -42,6 +42,8 @@ export default function PedidosReabastecer() {
   const [orders, setOrders] = useState([]);
   const [variantPrompt, setVariantPrompt] = useState({ visible: false, esencias: [] });
   const [selectedArrived, setSelectedArrived] = useState({});
+  const [arrivedQuantities, setArrivedQuantities] = useState({});
+  const [pendingDetailsOrderId, setPendingDetailsOrderId] = useState('');
   const [receivedPage, setReceivedPage] = useState(1);
   const ordersPerPage = 5;
 
@@ -128,14 +130,192 @@ export default function PedidosReabastecer() {
   };
 
   const handleQuantityInput = (key, value) => {
-    setOrderItems(prev => prev.map(i => i.key === key ? { ...i, quantity: value } : i));
+    const onlyNumbers = String(value).replace(/\D/g, '');
+    setOrderItems(prev => prev.map(i => i.key === key ? { ...i, quantity: onlyNumbers } : i));
   };
 
   const toggleArrival = (orderId, idx) => {
+    const order = orders.find(item => item.documentId === orderId);
+    const originalQuantity = order?.items?.[idx]?.quantity;
+    setArrivedQuantities(prev => ({
+      ...prev,
+      [orderId]: {
+        ...(prev[orderId] || {}),
+        [idx]: prev[orderId]?.[idx] ?? String(originalQuantity || 0)
+      }
+    }));
     setSelectedArrived(prev => ({
       ...prev,
       [orderId]: { ...(prev[orderId] || {}), [idx]: !prev[orderId]?.[idx] }
     }));
+  };
+
+  const handleArrivedQuantityChange = (orderId, idx, value) => {
+    const onlyNumbers = String(value).replace(/\D/g, '');
+    setArrivedQuantities(prev => ({
+      ...prev,
+      [orderId]: { ...(prev[orderId] || {}), [idx]: onlyNumbers }
+    }));
+    setSelectedArrived(prev => ({
+      ...prev,
+      [orderId]: { ...(prev[orderId] || {}), [idx]: onlyNumbers !== '' && Number(onlyNumbers) > 0 }
+    }));
+  };
+
+  const toggleAllArrival = (orderId) => {
+    const order = orders.find(item => item.documentId === orderId);
+    const items = order?.items || [];
+    const selectedCount = items.filter((_, idx) => selectedArrived[orderId]?.[idx]).length;
+    const selectAll = selectedCount !== items.length;
+
+    setSelectedArrived(prev => ({
+      ...prev,
+      [orderId]: Object.fromEntries(items.map((_, idx) => [idx, selectAll]))
+    }));
+    setArrivedQuantities(prev => ({
+      ...prev,
+      [orderId]: Object.fromEntries(items.map((item, idx) => [
+        idx,
+        prev[orderId]?.[idx] ?? String(item.quantity || 0)
+      ]))
+    }));
+  };
+
+  const openPendingDetails = (order) => {
+    setArrivedQuantities(prev => ({
+      ...prev,
+      [order.documentId]: Object.fromEntries((order.items || []).map((item, idx) => [
+        idx,
+        prev[order.documentId]?.[idx] ?? String(item.quantity || 0)
+      ]))
+    }));
+    setPendingDetailsOrderId(order.documentId);
+  };
+
+  const parseCsvLine = (line) => {
+    const values = [];
+    let current = '';
+    let quoted = false;
+    for (let i = 0; i < line.length; i++) {
+      const char = line[i];
+      if (char === '"' ) {
+        if (quoted && line[i + 1] === '"') {
+          current += '"';
+          i++;
+        } else {
+          quoted = !quoted;
+        }
+      } else if (char === ',' && !quoted) {
+        values.push(current.trim());
+        current = '';
+      } else {
+        current += char;
+      }
+    }
+    values.push(current.trim());
+    return values;
+  };
+
+  const normalizarTextoCsv = (valor) => String(valor || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toUpperCase()
+    .replace(/[^\w\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  const importarPedidoDesdePortapapeles = async () => {
+    if (!navigator.clipboard?.readText) {
+      toast.error('El portapapeles no está disponible en este navegador');
+      return;
+    }
+    try {
+      const texto = await navigator.clipboard.readText();
+      const lines = texto
+        .replace(/^\uFEFF/, '')
+        .split(/\r?\n/)
+        .map(line => line.trim())
+        .filter(Boolean);
+      if (lines.length < 2) {
+        toast.error('El portapapeles no contiene filas CSV');
+        return;
+      }
+
+      const encabezados = parseCsvLine(lines[0]).map(normalizarTextoCsv);
+      const indiceNombre = encabezados.findIndex(valor => valor === 'NOMBRE');
+      const indiceGenero = encabezados.findIndex(valor => valor === 'GENERO');
+      const indiceGramos = encabezados.findIndex(valor => valor === 'GRAMOS');
+      if (indiceNombre < 0 || indiceGenero < 0 || indiceGramos < 0) {
+        toast.error('El CSV debe tener las columnas NOMBRE, GÉNERO y GRAMOS');
+        return;
+      }
+
+      const agregados = [];
+      const faltantes = [];
+      for (const line of lines.slice(1)) {
+        const valores = parseCsvLine(line);
+        const nombre = String(valores[indiceNombre] || '').trim();
+        const generoCsv = String(valores[indiceGenero] || '').trim();
+        const gramos = parseInt(String(valores[indiceGramos] || '').replace(/\D/g, ''), 10);
+        if (!nombre || !Number.isFinite(gramos) || gramos <= 0) continue;
+
+        const nombreNormalizado = normalizarTextoCsv(nombre);
+        const generoNormalizado = normalizarTextoCsv(generoCsv);
+        const coincidencias = esencias.filter(esencia =>
+          normalizarTextoCsv(esencia.name) === nombreNormalizado
+        );
+        const esencia = coincidencias.find(esencia => {
+          const generoEsencia = normalizarTextoCsv(esencia.genero);
+          return !generoNormalizado || generoEsencia === generoNormalizado ||
+            generoEsencia.includes(generoNormalizado) || generoNormalizado.includes(generoEsencia);
+        }) || coincidencias[0];
+
+        if (!esencia) {
+          faltantes.push(nombre);
+          continue;
+        }
+
+        const itemId = esencia.id || esencia.documentId;
+        const itemKey = `ESENCIA-${esencia.documentId || itemId}`;
+        agregados.push({
+          key: itemKey,
+          category: 'ESENCIA',
+          id: itemId,
+          documentId: esencia.documentId,
+          name: esencia.name,
+          quantity: String(gramos),
+          genero: esencia.genero || generoCsv
+        });
+      }
+
+      if (agregados.length === 0) {
+        toast.error(faltantes.length
+          ? `No se encontraron: ${faltantes.join(', ')}`
+          : 'No hay filas válidas para importar');
+        return;
+      }
+
+      setOrderItems(prev => {
+        const siguiente = [...prev];
+        for (const agregado of agregados) {
+          const existente = siguiente.find(item => item.key === agregado.key);
+          if (existente) {
+            existente.quantity = String(
+              (parseInt(existente.quantity || '0', 10) || 0) +
+              (parseInt(agregado.quantity, 10) || 0)
+            );
+          } else {
+            siguiente.push(agregado);
+          }
+        }
+        return siguiente;
+      });
+
+      toast.success(`${agregados.length} fila(s) importada(s)${faltantes.length ? `. No encontradas: ${faltantes.join(', ')}` : ''}`);
+    } catch (err) {
+      console.error('Error importando pedido desde el portapapeles:', err);
+      toast.error('No se pudo leer o importar el portapapeles');
+    }
   };
 
   const formatOrderDate = (orderId) => {
@@ -384,6 +564,7 @@ export default function PedidosReabastecer() {
       list.sort((a, b) => (b.createdAt?.toMillis?.() || 0) - (a.createdAt?.toMillis?.() || 0));
       setOrders(list);
       setSelectedArrived({}); // clear any previous checkbox state
+      setArrivedQuantities({});
       setReceivedPage(1); // reset to first page
     } catch (err) {
       console.error('Error cargando pedidos:', err);
@@ -407,9 +588,12 @@ export default function PedidosReabastecer() {
 
       // figure out which items were marked as arrived
       const selected = selectedArrived[orderId] || {};
-      const arrivedItems = items.filter((it, idx) => selected[idx]);
+      const quantities = arrivedQuantities[orderId] || {};
+      const arrivedItems = items
+        .map((it, idx) => ({ ...it, quantity: Number(quantities[idx] ?? it.quantity) }))
+        .filter((it, idx) => selected[idx] && Number.isFinite(it.quantity) && it.quantity > 0);
       if (arrivedItems.length === 0) {
-        toast.error('Selecciona al menos un ítem recibido');
+        toast.error('Selecciona al menos un ítem recibido con una cantidad válida');
         return;
       }
 
@@ -430,8 +614,9 @@ export default function PedidosReabastecer() {
 
       // mark order as received and record arrived items
       await setDoc(orderRef, { received: true, arrived: arrivedItems }, { merge: true });
-      toast.success('Pedido confirmado y stocks actualizados');
-      loadOrders();
+      toast.success(`Pedido recibido: ${arrivedItems.length} producto(s) confirmado(s)`);
+      setPendingDetailsOrderId('');
+      await loadOrders();
     } catch (err) {
       console.error('Error confirmando pedido:', err);
       toast.error('Error al confirmar pedido');
@@ -445,7 +630,8 @@ export default function PedidosReabastecer() {
       setLoading(true);
       await deleteDoc(doc(db, 'PEDIDOS', orderId));
       toast.success('Pedido eliminado correctamente');
-      loadOrders();
+      setPendingDetailsOrderId('');
+      await loadOrders();
     } catch (err) {
       console.error('Error eliminando pedido:', err);
       toast.error('Error al eliminar pedido');
@@ -494,6 +680,10 @@ export default function PedidosReabastecer() {
   const saveOrder = async () => {
     if (orderItems.length === 0) {
       toast.error('Agrega al menos un item al pedido');
+      return;
+    }
+    if (orderItems.some(item => !Number.isFinite(parseInt(item.quantity, 10)) || parseInt(item.quantity, 10) <= 0)) {
+      toast.error('Todas las cantidades deben ser mayores que cero');
       return;
     }
     try {
@@ -574,6 +764,9 @@ export default function PedidosReabastecer() {
       .toLocaleLowerCase('es')
       .includes(consulta);
   });
+  const pendingDetailsOrder = orders.find(order =>
+    order.documentId === pendingDetailsOrderId && !order.received
+  );
 
   return (
     <div className="prc-pedidos-screen">
@@ -624,7 +817,7 @@ export default function PedidosReabastecer() {
                 aria-label="Buscar producto por nombre o ID"
                 aria-controls="prc-product-search-results"
               />
-              {busquedaProducto.trim() && (
+              {busquedaProducto.trim() && !selectedProductId && (
                 <div className="prc-product-search-results" id="prc-product-search-results" role="listbox">
                   {productosCoincidentes.length > 0 ? productosCoincidentes.map(item => {
                     const itemId = item.documentId || item.id;
@@ -636,13 +829,15 @@ export default function PedidosReabastecer() {
                         className={seleccionado ? 'selected' : ''}
                         onClick={() => {
                           setSelectedProductId(itemId);
-                          setBusquedaProducto(item.name || item.id);
+                          setBusquedaProducto(
+                            `${item.name || item.id} · Género: ${item.genero || 'Sin género'} · ID: ${item.id}`
+                          );
                         }}
                         role="option"
                         aria-selected={seleccionado}
                       >
                         <span>{item.name || item.id}</span>
-                        <small>{item.category || category} · ID {item.id}</small>
+                        <small>Género: {item.genero || 'Sin género'} · ID: {item.id}</small>
                       </button>
                     );
                   }) : (
@@ -679,6 +874,14 @@ export default function PedidosReabastecer() {
             >
               Actualizar precios perfumes 1.1
             </button>
+            <button
+              className="prc-btn prc-btn-secondary"
+              onClick={importarPedidoDesdePortapapeles}
+              disabled={loading}
+              title="Importar CSV desde el portapapeles"
+            >
+              <FaClipboard /> Importar pedido
+            </button>
           </div>
         </>
       )}
@@ -696,31 +899,14 @@ export default function PedidosReabastecer() {
                 {orders.filter(o => !o.received).map(o => (
                   <div key={o.documentId} className="prc-order-entry">
                     <strong>{formatOrderDate(o.documentId)}</strong>
-                    <ul>
-                      {o.items && o.items.map((it, idx) => (
-                        <li key={idx}>
-                          <input
-                            type="checkbox"
-                            className="prc-arrival-checkbox"
-                            checked={selectedArrived[o.documentId]?.[idx] || false}
-                            onChange={() => toggleArrival(o.documentId, idx)}
-                          />
-{it.category} - {it.name} {it.genero ? `-${it.genero}-` : ''} &nbsp;&nbsp;&nbsp;
-<strong>Cantidad {it.quantity}</strong>
-                        </li>
-                      ))}
-                    </ul>
+                    <p className="prc-order-count">
+                      {(o.items || []).length} producto(s) solicitado(s)
+                    </p>
                     <button
-                      className="prc-btn prc-btn-success"
-                      onClick={() => confirmOrder(o.documentId)}
+                      className="prc-btn prc-btn-primary"
+                      onClick={() => openPendingDetails(o)}
                     >
-                      Confirmar
-                    </button>
-                    <button
-                      className="prc-btn-delete-receive"
-                      onClick={() => deleteOrder(o.documentId)}
-                    >
-                      Eliminar
+                      Ver detalles
                     </button>
                     <button
                       className="prc-btn prc-btn-secondary prc-pdf-btn"
@@ -821,7 +1007,9 @@ export default function PedidosReabastecer() {
                           <button className="prc-btn prc-btn-secondary prc-qty-btn" onClick={() => handleQuantityChange(i.key, -1)}>-</button>
                           <input
                             className="prc-qty-input"
-                            type="number"
+                            type="text"
+                            inputMode="numeric"
+                            pattern="[0-9]*"
                             value={i.quantity}
                             onChange={e => handleQuantityInput(i.key, e.target.value)}
                           />
@@ -845,6 +1033,77 @@ export default function PedidosReabastecer() {
               Guardar pedido
             </button>
           )}
+        </div>
+      )}
+
+      {pendingDetailsOrder && (
+        <div className="prc-modal-overlay" onClick={() => setPendingDetailsOrderId('')}>
+          <div className="prc-modal prc-pending-details-modal" onClick={e => e.stopPropagation()}>
+            <h3>Detalle del pedido</h3>
+            <p className="prc-modal-order-date">{formatOrderDate(pendingDetailsOrder.documentId)}</p>
+            <label className="prc-select-all-arrivals">
+              <input
+                type="checkbox"
+                className="prc-arrival-checkbox"
+                checked={(pendingDetailsOrder.items || []).length > 0 &&
+                  (pendingDetailsOrder.items || []).every((_, idx) =>
+                    selectedArrived[pendingDetailsOrder.documentId]?.[idx]
+                  )}
+                onChange={() => toggleAllArrival(pendingDetailsOrder.documentId)}
+              />
+              Seleccionar todos
+            </label>
+            <div className="prc-pending-details-list">
+              {(pendingDetailsOrder.items || []).map((item, idx) => (
+                <div className="prc-pending-detail-row" key={`${item.id}-${idx}`}>
+                  <input
+                    type="checkbox"
+                    className="prc-arrival-checkbox"
+                    checked={selectedArrived[pendingDetailsOrder.documentId]?.[idx] || false}
+                    onChange={() => toggleArrival(pendingDetailsOrder.documentId, idx)}
+                  />
+                  <div className="prc-pending-detail-info">
+                    <strong>{item.name}</strong>
+                    <small>
+                      {item.category}{item.genero ? ` · ${item.genero}` : ''} · Pedido: {item.quantity}
+                    </small>
+                  </div>
+                  <label className="prc-arrived-quantity">
+                    Llegaron:
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      pattern="[0-9]*"
+                      value={arrivedQuantities[pendingDetailsOrder.documentId]?.[idx] ?? item.quantity}
+                      onChange={e => handleArrivedQuantityChange(
+                        pendingDetailsOrder.documentId,
+                        idx,
+                        e.target.value
+                      )}
+                      aria-label={`Cantidad recibida de ${item.name}`}
+                    />
+                    gr
+                  </label>
+                </div>
+              ))}
+            </div>
+            <div className="prc-modal-actions prc-pending-modal-actions">
+              <button
+                type="button"
+                className="prc-btn-delete-receive"
+                onClick={() => deleteOrder(pendingDetailsOrder.documentId)}
+              >
+                Eliminar
+              </button>
+              <button
+                type="button"
+                className="prc-btn prc-btn-success"
+                onClick={() => confirmOrder(pendingDetailsOrder.documentId)}
+              >
+                Confirmar
+              </button>
+            </div>
+          </div>
         </div>
       )}
 
